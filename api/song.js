@@ -18,6 +18,34 @@ const ALLOWED_SERVER = new Set(["netease", "tencent"]);
 const ALLOWED_TYPE = new Set(["song", "playlist", "album", "search", "artist", "lrc", "url", "pic"]);
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
+// 允许重定向的音乐 CDN 域名后缀及上游域名，防止开放重定向
+const ALLOWED_REDIRECT_HOSTS = [
+  "music.163.com",
+  ".music.126.net",
+  ".qq.com",
+  ".qqmusic.qq.com",
+  ".kugou.com",
+  ".kuwo.cn",
+  ".migu.cn",
+];
+
+const isAllowedRedirectUrl = (location, upstream) => {
+  try {
+    const parsed = new URL(location, upstream);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    const upstreamHost = new URL(upstream).hostname.toLowerCase();
+    if (host === upstreamHost) return true;
+    return ALLOWED_REDIRECT_HOSTS.some((pattern) =>
+      pattern.startsWith(".")
+        ? host === pattern.slice(1) || host.endsWith(pattern)
+        : host === pattern || host.endsWith(`.${pattern}`),
+    );
+  } catch {
+    return false;
+  }
+};
+
 /** 取 query 里唯一合法的值，非法或缺失一律返回 null */
 const pickParam = (value, pattern) => {
   if (typeof value !== "string") return null;
@@ -87,7 +115,11 @@ export default async function handler(req, res) {
     });
 
     if (upstreamRes.status >= 300 && upstreamRes.status < 400 && upstreamRes.headers.get("location")) {
-      return res.redirect(upstreamRes.status, upstreamRes.headers.get("location"));
+      const location = upstreamRes.headers.get("location");
+      if (!isAllowedRedirectUrl(location, upstream)) {
+        return res.status(502).json({ error: "INVALID_REDIRECT", message: "上游重定向地址不合法" });
+      }
+      return res.redirect(upstreamRes.status, location);
     }
 
     const text = await upstreamRes.text();
@@ -96,7 +128,8 @@ export default async function handler(req, res) {
     res.setHeader("Cache-Control", upstreamRes.ok ? (type === "lrc" ? "public, max-age=3600" : "public, max-age=60") : "no-store");
     return res.status(upstreamRes.status).send(text);
   } catch (error) {
-    return res.status(502).json({ error: "UPSTREAM_UNREACHABLE", message: error?.message || "上游接口不可达" });
+    console.error("[api/song] upstream error:", error);
+    return res.status(502).json({ error: "UPSTREAM_UNREACHABLE", message: "上游接口不可达" });
   } finally {
     clearTimeout(timer);
   }

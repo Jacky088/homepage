@@ -55,14 +55,39 @@ const fetchUpstream = async (url, apiKey) => {
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
   } catch (error) {
+    console.error("[api/weather] upstream error:", error);
     return {
       ok: false,
       status: 502,
-      text: JSON.stringify({ error: "UPSTREAM_UNREACHABLE", message: error.message }),
+      text: JSON.stringify({ error: "UPSTREAM_UNREACHABLE", message: "上游接口不可达" }),
     };
   } finally {
     clearTimeout(timer);
   }
+};
+
+/** 校验是否为合法的公网 IP，防止伪造或内网 IP 触发无效请求 */
+const isValidPublicIp = (ip) => {
+  if (!ip || typeof ip !== "string") return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+    const parts = ip.split(".").map(Number);
+    if (parts.some((n) => n > 255)) return false;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    return true;
+  }
+  // 简单 IPv6 格式校验并排除回环/链路本地/唯一本地地址
+  if (/^[0-9a-fA-F:]+$/.test(ip) && ip.includes(":")) {
+    const lower = ip.toLowerCase();
+    if (lower === "::1" || lower === "::" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
+      return false;
+    }
+    return true;
+  }
+  return false;
 };
 
 /** 取访客真实 IP：Vercel 会把客户端 IP 写进这些请求头 */
@@ -72,7 +97,8 @@ const getClientIp = (headers) => {
   const first = String(raw).split(",")[0].trim();
   if (!first) return "";
   // IPv4 可能带端口，如 1.2.3.4:5678；IPv6 本身含冒号，不能按冒号切
-  return /^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(first) ? first.split(":")[0] : first;
+  const ip = /^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(first) ? first.split(":")[0] : first;
+  return isValidPublicIp(ip) ? ip : "";
 };
 
 /** 用访客 IP 反查城市名：国内形如「中国 江苏 南京」，境外形如「德国 Hesse Frankfurt am Main」 */

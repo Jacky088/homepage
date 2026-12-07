@@ -21,6 +21,33 @@ const ALLOWED_SERVER = new Set(["netease", "tencent"]);
 const ALLOWED_TYPE = new Set(["song", "playlist", "album", "search", "artist", "lrc", "url", "pic"]);
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
+const ALLOWED_REDIRECT_HOSTS = [
+  "music.163.com",
+  ".music.126.net",
+  ".qq.com",
+  ".qqmusic.qq.com",
+  ".kugou.com",
+  ".kuwo.cn",
+  ".migu.cn",
+];
+
+const isAllowedRedirectUrl = (location, upstream) => {
+  try {
+    const parsed = new URL(location, upstream);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    const upstreamHost = new URL(upstream).hostname.toLowerCase();
+    if (host === upstreamHost) return true;
+    return ALLOWED_REDIRECT_HOSTS.some((pattern) =>
+      pattern.startsWith(".")
+        ? host === pattern.slice(1) || host.endsWith(pattern)
+        : host === pattern || host.endsWith(`.${pattern}`),
+    );
+  } catch {
+    return false;
+  }
+};
+
 const jsonResponse = (data, status, extraHeaders = {}) =>
   new Response(JSON.stringify(data), {
     status,
@@ -98,12 +125,16 @@ export async function onRequest({ request, env }) {
       redirect: "manual",
     });
 
-    // 处理 301/302 重定向（如 type=url 返回音乐 CDN 原始跳转），透传给前端播放器
+    // 处理 301/302 重定向（如 type=url 返回音乐 CDN 原始跳转），校验白名单后透传给前端播放器
     if (upstreamRes.status >= 300 && upstreamRes.status < 400 && upstreamRes.headers.get("location")) {
+      const location = upstreamRes.headers.get("location");
+      if (!isAllowedRedirectUrl(location, upstream)) {
+        return jsonResponse({ error: "INVALID_REDIRECT", message: "上游重定向地址不合法" }, 502, corsHeaders);
+      }
       return new Response(null, {
         status: upstreamRes.status,
         headers: {
-          Location: upstreamRes.headers.get("location"),
+          Location: location,
           "Cache-Control": "public, max-age=3600",
           ...corsHeaders,
         },
@@ -122,8 +153,9 @@ export async function onRequest({ request, env }) {
       },
     });
   } catch (error) {
+    console.error("[functions/api/song] upstream error:", error);
     return jsonResponse(
-      { error: "UPSTREAM_UNREACHABLE", message: error?.message || "上游接口不可达" },
+      { error: "UPSTREAM_UNREACHABLE", message: "上游接口不可达" },
       502,
       corsHeaders,
     );

@@ -15,6 +15,7 @@
       v-show="store.imgLoadStatus"
       ref="videoRef"
       :src="videoUrl"
+      poster="/images/background1.jpg"
       class="bg"
       autoplay
       loop
@@ -58,31 +59,12 @@ const store = mainStore();
 const bgUrl = ref(null);
 const videoUrl = ref("/videos/background.mp4");
 const videoRef = ref(null);
-const imgTimeout = ref(null);
 const videoRetryCount = ref(0);
 const MAX_RETRY = 2;
 const emit = defineEmits(["loadComplete"]);
 
 // 壁纸随机数
 const bgRandom = Math.floor(Math.random() * 10 + 1);
-
-// 检测视频文件是否存在且有效
-const checkVideoExists = async () => {
-  try {
-    const response = await fetch(videoUrl.value, { method: "HEAD" });
-    if (response.ok) {
-      const contentLength = response.headers.get("content-length");
-      if (contentLength && parseInt(contentLength) === 0) {
-        return false;
-      }
-      return true;
-    }
-    return false;
-  } catch (error) {
-    console.error("视频检测失败:", error);
-    return false;
-  }
-};
 
 // 视频加载完成（有足够数据可以播放）
 const onVideoLoadedData = () => {
@@ -129,7 +111,7 @@ const onVideoError = () => {
 };
 
 // 更换壁纸链接
-const changeBg = async (type) => {
+const changeBg = (type) => {
   if (type == 0) {
     bgUrl.value = `/images/background${bgRandom}.jpg`;
   } else if (type == 1) {
@@ -138,39 +120,17 @@ const changeBg = async (type) => {
     bgUrl.value = "https://api.vvhan.com/api/wallpaper/views";
   } else if (type == 3) {
     bgUrl.value = "https://api.vvhan.com/api/wallpaper/acg";
-  } else if (type == 4) {
-    // 检测视频是否存在
-    const exists = await checkVideoExists();
-    if (!exists) {
-      console.warn("检测到默认视频文件为空或不存在，自动切换至壁纸显示");
-      showMessage({
-        message: "未检测到本地视频，已自动切换至默认壁纸",
-        type: "warning",
-        duration: 3000,
-      });
-      store.coverType = "0";
-    }
   }
 };
 
 // 图片加载完成
 const imgLoadComplete = () => {
-  imgTimeout.value = setTimeout(
-    () => {
-      store.setImgLoadStatus(true);
-    },
-    Math.floor(Math.random() * (600 - 300 + 1)) + 300,
-  );
+  store.setImgLoadStatus(true);
 };
 
 // 视频加载完成
 const videoLoadComplete = () => {
-  imgTimeout.value = setTimeout(
-    () => {
-      store.setImgLoadStatus(true);
-    },
-    Math.floor(Math.random() * (600 - 300 + 1)) + 300,
-  );
+  store.setImgLoadStatus(true);
 };
 
 // 图片动画完成
@@ -213,9 +173,11 @@ const handleVisibilityChange = () => {
 };
 
 onMounted(() => {
-  // 一次性默认设置为视频背景
+  // 一次性默认设置为视频背景（省流模式或减弱动态效果下自动降级为静态壁纸）
   if (!localStorage.getItem("video_default_set")) {
-    store.coverType = "4";
+    const saveData = navigator.connection?.saveData;
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    store.coverType = saveData || reduceMotion ? "0" : "4";
     localStorage.setItem("video_default_set", "true");
   }
   // 加载壁纸
@@ -226,7 +188,6 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-  clearTimeout(imgTimeout.value);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
 
   // 清理视频资源

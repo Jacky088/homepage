@@ -43,31 +43,62 @@ const fetchUpstream = async (url, apiKey) => {
     });
     return { ok: res.ok, status: res.status, text: await res.text() };
   } catch (error) {
+    console.error("[functions/uapi/weather] upstream error:", error);
     return {
       ok: false,
       status: 502,
-      text: JSON.stringify({ error: "UPSTREAM_UNREACHABLE", message: error.message }),
+      text: JSON.stringify({ error: "UPSTREAM_UNREACHABLE", message: "上游接口不可达" }),
     };
   } finally {
     clearTimeout(timer);
   }
 };
 
-/** 取访客真实 IP：优先用 EdgeOne 原生属性，请求头作为兜底 */
+/** 校验是否为合法的公网 IP，防止伪造或内网 IP 触发无效请求 */
+const isValidPublicIp = (ip) => {
+  if (!ip || typeof ip !== "string") return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+    const parts = ip.split(".").map(Number);
+    if (parts.some((n) => n > 255)) return false;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    return true;
+  }
+  if (/^[0-9a-fA-F:]+$/.test(ip) && ip.includes(":")) {
+    const lower = ip.toLowerCase();
+    if (lower === "::1" || lower === "::" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+};
+
+/** 取访客真实 IP：优先用 EdgeOne / Cloudflare 原生属性，请求头作为兜底 */
 const getClientIp = (request) => {
   // Cloudflare Pages 原生客户端真实 IP 头
   const cfIp = request.headers.get("cf-connecting-ip");
-  if (cfIp) return String(cfIp).trim();
+  if (cfIp) {
+    const trimmed = String(cfIp).trim();
+    if (isValidPublicIp(trimmed)) return trimmed;
+  }
 
   const native = request.eo && request.eo.clientIp;
-  if (native) return String(native).trim();
+  if (native) {
+    const trimmed = String(native).trim();
+    if (isValidPublicIp(trimmed)) return trimmed;
+  }
 
   const raw =
     request.headers.get("x-forwarded-for") || request.headers.get("x-real-ip") || "";
   const first = String(raw).split(",")[0].trim();
   if (!first) return "";
   // IPv4 可能带端口，如 1.2.3.4:5678；IPv6 本身含冒号，不能按冒号切
-  return /^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(first) ? first.split(":")[0] : first;
+  const ip = /^\d{1,3}(\.\d{1,3}){3}:\d+$/.test(first) ? first.split(":")[0] : first;
+  return isValidPublicIp(ip) ? ip : "";
 };
 
 /** 用访客 IP 反查城市名：国内形如「中国 江苏 南京」，境外形如「德国 Hesse Frankfurt am Main」 */
